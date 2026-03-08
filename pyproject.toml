@@ -23,6 +23,8 @@ dependencies = [
     "lark-oapi>=1.5.3",
     "python-telegram-bot>=20.0",
     "twilio>=9.10.2",
+    "cryptography>=42.0.0",
+    "keyring>=24.0.0",
 ]
 
 [tool.setuptools.dynamic]

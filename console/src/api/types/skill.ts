@@ -4,6 +4,9 @@ export interface SkillSpec {
   source: string;
   path: string;
   enabled?: boolean;
+  requires_env?: string[];
+  primary_env?: string | null;
+  missing_env?: string[];
 }
 
 export interface HubSkillSpec {

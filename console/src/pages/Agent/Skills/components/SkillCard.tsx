@@ -85,6 +85,7 @@ export function SkillCard({
 }: SkillCardProps) {
   const { t } = useTranslation();
   const isCustomized = skill.source === "customized";
+  const missingCount = (skill.missing_env || []).filter(Boolean).length;
 
   const handleDeleteClick = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -136,6 +137,15 @@ export function SkillCard({
           <div className={styles.infoLabel}>{t("skills.source")}</div>
           <code className={styles.infoCode}>{skill.source}</code>
         </div>
+
+        {missingCount > 0 && (
+          <div className={styles.infoSection}>
+            <div className={styles.infoLabel}>{t("environments.missingEnvShort")}</div>
+            <code className={styles.infoCode}>
+              {t("environments.missingEnvCount", { count: missingCount })}
+            </code>
+          </div>
+        )}
 
         <div className={styles.infoSection}>
           <div className={styles.infoLabel}>{t("skills.path")}</div>

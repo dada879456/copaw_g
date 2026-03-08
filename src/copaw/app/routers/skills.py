@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 import logging
-from typing import Any
+from typing import Any, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+import frontmatter
 from ...agents.skills_manager import (
     SkillService,
     SkillInfo,
@@ -12,6 +13,7 @@ from ...agents.skills_hub import (
     search_hub_skills,
     install_skill_from_hub,
 )
+from ...envs import load_envs
 
 
 logger = logging.getLogger(__name__)
@@ -19,6 +21,62 @@ logger = logging.getLogger(__name__)
 
 class SkillSpec(SkillInfo):
     enabled: bool = False
+    requires_env: list[str] = []
+    primary_env: Optional[str] = None
+    missing_env: list[str] = []
+
+
+def _extract_env_requirements(skill_md: str) -> tuple[list[str], Optional[str]]:
+    """Extract env requirements from SKILL.md frontmatter metadata.
+
+    Expected (example):
+      metadata:
+        { "copaw": { "requires": { "env": ["DASHSCOPE_API_KEY"] },
+                    "primaryEnv": "DASHSCOPE_API_KEY" } }
+    """
+    if not skill_md or not isinstance(skill_md, str):
+        return [], None
+    try:
+        post = frontmatter.loads(skill_md)
+    except Exception:
+        return [], None
+
+    meta = post.get("metadata") or {}
+    if not isinstance(meta, dict):
+        return [], None
+
+    copaw_meta = meta.get("copaw") or meta.get("openclaw") or {}
+    if not isinstance(copaw_meta, dict):
+        return [], None
+
+    requires = copaw_meta.get("requires") or {}
+    if not isinstance(requires, dict):
+        requires = {}
+
+    env_req = requires.get("env") or []
+    if isinstance(env_req, str):
+        env_list = [env_req]
+    elif isinstance(env_req, list):
+        env_list = [str(x) for x in env_req if str(x).strip()]
+    else:
+        env_list = []
+
+    primary = copaw_meta.get("primaryEnv")
+    if primary is not None and not isinstance(primary, str):
+        primary = str(primary)
+    primary = (primary or None) if isinstance(primary, str) else None
+
+    # de-dupe, preserve order
+    seen: set[str] = set()
+    out: list[str] = []
+    for k in env_list:
+        kk = k.strip()
+        if not kk or kk in seen:
+            continue
+        seen.add(kk)
+        out.append(kk)
+
+    return out, (primary.strip() if isinstance(primary, str) else None)
 
 
 class CreateSkillRequest(BaseModel):
@@ -62,10 +120,17 @@ router = APIRouter(prefix="/skills", tags=["skills"])
 @router.get("")
 async def list_skills() -> list[SkillSpec]:
     all_skills = SkillService.list_all_skills()
+    persisted_envs = load_envs()
 
     available_skills = list_available_skills()
     skills_spec = []
     for skill in all_skills:
+        requires_env, primary_env = _extract_env_requirements(skill.content)
+        missing_env = [
+            k
+            for k in requires_env
+            if not (persisted_envs.get(k) or "").strip()
+        ]
         skills_spec.append(
             SkillSpec(
                 name=skill.name,
@@ -75,6 +140,9 @@ async def list_skills() -> list[SkillSpec]:
                 references=skill.references,
                 scripts=skill.scripts,
                 enabled=skill.name in available_skills,
+                requires_env=requires_env,
+                primary_env=primary_env,
+                missing_env=missing_env,
             ),
         )
     return skills_spec
@@ -83,8 +151,15 @@ async def list_skills() -> list[SkillSpec]:
 @router.get("/available")
 async def get_available_skills() -> list[SkillSpec]:
     available_skills = SkillService.list_available_skills()
+    persisted_envs = load_envs()
     skills_spec = []
     for skill in available_skills:
+        requires_env, primary_env = _extract_env_requirements(skill.content)
+        missing_env = [
+            k
+            for k in requires_env
+            if not (persisted_envs.get(k) or "").strip()
+        ]
         skills_spec.append(
             SkillSpec(
                 name=skill.name,
@@ -94,6 +169,9 @@ async def get_available_skills() -> list[SkillSpec]:
                 references=skill.references,
                 scripts=skill.scripts,
                 enabled=True,
+                requires_env=requires_env,
+                primary_env=primary_env,
+                missing_env=missing_env,
             ),
         )
     return skills_spec

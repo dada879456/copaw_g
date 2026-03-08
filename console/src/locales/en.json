@@ -87,6 +87,15 @@
     "editNote": "Note: Backend API does not support editing skills. You can only view or toggle enable/disable status.",
     "create": "Create"
   },
+  "environments": {
+    "missingEnvTitle": "Missing environment variables ({{count}})",
+    "envReadyTitle": "Environment variables configured",
+    "goConfigure": "Configure",
+    "requiredEnv": "Required",
+    "missingEnv": "Missing",
+    "missingEnvShort": "Env",
+    "missingEnvCount": "Missing: {{count}}"
+  },
   "mcp": {
     "title": "MCP Clients",
     "description": "Manage Model Context Protocol (MCP) clients for extending agent capabilities.",

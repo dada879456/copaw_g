@@ -17,6 +17,17 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
+try:  # Encryption is optional – we degrade to plaintext if deps are missing.
+    import keyring  # type: ignore[import]
+    from cryptography.fernet import Fernet, InvalidToken  # type: ignore[import]
+except Exception:  # pragma: no cover - best effort fallback
+    keyring = None  # type: ignore[assignment]
+    Fernet = None  # type: ignore[assignment]
+
+    class InvalidToken(Exception):  # type: ignore[no-redef]
+        """Placeholder when cryptography is unavailable."""
+
+
 logger = logging.getLogger(__name__)
 
 _BOOTSTRAP_WORKING_DIR = (
@@ -41,6 +52,11 @@ _LEGACY_ENVS_JSON_CANDIDATES = (
     _BOOTSTRAP_WORKING_DIR / "envs.json",
 )
 
+# Encrypted envs.json format marker
+_ENVS_ENCRYPTION_FORMAT = "copaw-envs/v1"
+_ENVS_ENCRYPTION_SERVICE = "copaw.envs"
+_ENVS_ENCRYPTION_USERNAME = "default"
+
 
 def _same_path(a: Path, b: Path) -> bool:
     try:
@@ -55,6 +71,71 @@ def _chmod_best_effort(path: Path, mode: int) -> None:
     except OSError:
         # Some systems/filesystems may not support chmod semantics.
         pass
+
+
+def _encryption_enabled() -> bool:
+    """Return True if encryption should be attempted.
+
+    Controlled by COPAW_ENVS_ENCRYPTION (values like 'off', 'false' disable).
+    Falls back to plaintext when crypto/keyring deps are unavailable.
+    """
+    flag = os.environ.get("COPAW_ENVS_ENCRYPTION", "").strip().lower()
+    if flag in {"0", "false", "off", "no", "plain", "disable", "disabled"}:
+        return False
+    if keyring is None or Fernet is None:  # type: ignore[truthy-function]
+        # Dependencies not installed – operate in plaintext mode.
+        return False
+    return True
+
+
+def _get_fernet() -> Optional["Fernet"]:
+    """Return a Fernet instance backed by a key in the OS keyring.
+
+    - Key is created once and stored in the system keychain.
+    - If anything goes wrong, we log and return None, falling back to plaintext.
+    """
+    if not _encryption_enabled():
+        return None
+
+    assert keyring is not None and Fernet is not None  # for type checkers
+
+    try:
+        key = keyring.get_password(_ENVS_ENCRYPTION_SERVICE, _ENVS_ENCRYPTION_USERNAME)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "Failed to read envs.json encryption key from keyring; "
+            "falling back to plaintext: %s",
+            exc,
+        )
+        return None
+
+    if key is None:
+        # First run – generate and store a new key.
+        try:
+            fernet_key = Fernet.generate_key()
+            keyring.set_password(
+                _ENVS_ENCRYPTION_SERVICE,
+                _ENVS_ENCRYPTION_USERNAME,
+                fernet_key.decode("ascii"),
+            )
+            return Fernet(fernet_key)
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "Failed to generate/store envs.json encryption key; "
+                "falling back to plaintext: %s",
+                exc,
+            )
+            return None
+
+    try:
+        return Fernet(key.encode("ascii"))
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "Invalid envs.json encryption key in keyring; "
+            "falling back to plaintext: %s",
+            exc,
+        )
+        return None
 
 
 def _prepare_secret_parent(path: Path) -> None:
@@ -166,10 +247,55 @@ def load_envs(
     try:
         with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
+
+        # Encrypted format: {"__format__": "...", "encrypted": true, "ciphertext": "..."}
+        if (
+            isinstance(data, dict)
+            and data.get("__format__") == _ENVS_ENCRYPTION_FORMAT
+            and data.get("encrypted") is True
+        ):
+            token = data.get("ciphertext")
+            if not isinstance(token, str):
+                logger.error(
+                    "envs.json encrypted payload malformed – expected 'ciphertext' "
+                    "string, got %r; returning empty envs",
+                    type(token),
+                )
+                return {}
+
+            fernet = _get_fernet()
+            if fernet is None:
+                logger.warning(
+                    "envs.json is encrypted but encryption key is unavailable; "
+                    "returning empty envs.",
+                )
+                return {}
+
+            try:
+                plaintext = fernet.decrypt(token.encode("utf-8"))
+                obj = json.loads(plaintext.decode("utf-8"))
+            except (InvalidToken, json.JSONDecodeError, ValueError) as exc:
+                logger.error(
+                    "Failed to decrypt envs.json – contents cannot be read: %s",
+                    exc,
+                )
+                return {}
+
+            if isinstance(obj, dict):
+                return {k: str(v) for k, v in obj.items()}
+            logger.error(
+                "Decrypted envs.json payload is not a dict (got %r); "
+                "returning empty envs",
+                type(obj),
+            )
+            return {}
+
+        # Legacy plaintext format: top-level dict of key -> value
         if isinstance(data, dict):
             return {k: str(v) for k, v in data.items()}
     except (json.JSONDecodeError, ValueError):
-        pass
+        # Corrupt file – behave as if it's empty, do not crash the app.
+        logger.warning("envs.json appears to be corrupted; ignoring contents")
     except OSError as exc:
         logger.warning(
             "Failed to read envs.json from %s due to OS error: %s",
@@ -193,8 +319,26 @@ def save_envs(
             f"envs.json path exists but is not a regular file: {path}",
         )
     _prepare_secret_parent(path)
+
+    fernet = _get_fernet()
+    if fernet is not None:
+        # Encrypted on-disk representation: we encrypt the JSON string as a whole.
+        plaintext = json.dumps(envs, ensure_ascii=False, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        token = fernet.encrypt(plaintext).decode("utf-8")
+        payload = {
+            "__format__": _ENVS_ENCRYPTION_FORMAT,
+            "encrypted": True,
+            "ciphertext": token,
+        }
+        to_dump = payload
+    else:
+        # Fallback: store plaintext JSON (previous behaviour).
+        to_dump = envs
+
     with open(path, "w", encoding="utf-8") as fh:
-        json.dump(envs, fh, indent=2, ensure_ascii=False)
+        json.dump(to_dump, fh, indent=2, ensure_ascii=False)
     _chmod_best_effort(path, 0o600)
 
     _sync_environ(old, envs)

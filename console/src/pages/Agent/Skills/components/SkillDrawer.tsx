@@ -1,9 +1,10 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { Drawer, Form, Input, Button, message } from "@agentscope-ai/design";
 import { useTranslation } from "react-i18next";
 import type { FormInstance } from "antd";
 import type { SkillSpec } from "../../../../api/types";
 import { MarkdownCopy } from "../../../../components/MarkdownCopy/MarkdownCopy";
+import { useNavigate } from "react-router-dom";
 
 /**
  * Parse frontmatter from content string.
@@ -49,8 +50,16 @@ export function SkillDrawer({
   onContentChange,
 }: SkillDrawerProps) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [showMarkdown, setShowMarkdown] = useState(true);
   const [contentValue, setContentValue] = useState("");
+
+  const missingEnv = useMemo(() => {
+    return (editingSkill?.missing_env || []).filter(Boolean);
+  }, [editingSkill]);
+  const requiresEnv = useMemo(() => {
+    return (editingSkill?.requires_env || []).filter(Boolean);
+  }, [editingSkill]);
 
   const validateFrontmatter = useCallback(
     (_: unknown, value: string) => {
@@ -170,6 +179,52 @@ export function SkillDrawer({
 
         {editingSkill && (
           <>
+            {(requiresEnv.length > 0 || missingEnv.length > 0) && (
+              <div
+                style={{
+                  padding: 12,
+                  backgroundColor: missingEnv.length ? "#fff1f0" : "#f6ffed",
+                  border: `1px solid ${missingEnv.length ? "#ffa39e" : "#b7eb8f"}`,
+                  borderRadius: 4,
+                  marginBottom: 16,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <div style={{ fontWeight: 600 }}>
+                    {missingEnv.length
+                      ? t("environments.missingEnvTitle", { count: missingEnv.length })
+                      : t("environments.envReadyTitle")}
+                  </div>
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      onClose();
+                      navigate("/environments");
+                    }}
+                  >
+                    {t("environments.goConfigure")}
+                  </Button>
+                </div>
+
+                {requiresEnv.length > 0 && (
+                  <div style={{ marginTop: 8, fontSize: 12, color: "#595959" }}>
+                    <div style={{ marginBottom: 4 }}>
+                      {t("environments.requiredEnv")}:
+                    </div>
+                    <code>{requiresEnv.join(", ")}</code>
+                  </div>
+                )}
+
+                {missingEnv.length > 0 && (
+                  <div style={{ marginTop: 8, fontSize: 12, color: "#a8071a" }}>
+                    <div style={{ marginBottom: 4 }}>
+                      {t("environments.missingEnv")}:
+                    </div>
+                    <code>{missingEnv.join(", ")}</code>
+                  </div>
+                )}
+              </div>
+            )}
             <Form.Item name="name" label="name">
               <Input disabled />
             </Form.Item>

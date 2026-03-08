@@ -87,6 +87,15 @@
     "editNote": "注意：后端API不支持编辑技能。您只能查看或切换启用/禁用状态。",
     "create": "创建"
   },
+  "environments": {
+    "missingEnvTitle": "缺少环境变量（{{count}}）",
+    "envReadyTitle": "环境变量已配置",
+    "goConfigure": "去配置",
+    "requiredEnv": "需要的变量",
+    "missingEnv": "缺少的变量",
+    "missingEnvShort": "环境变量",
+    "missingEnvCount": "缺少：{{count}}"
+  },
   "mcp": {
     "title": "MCP 客户端",
     "description": "管理模型上下文协议（MCP）客户端以扩展智能体能力。",
